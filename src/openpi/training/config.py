@@ -1131,14 +1131,14 @@ _CONFIGS = [
         fsdp_devices=1,
         wandb_enabled=True,
     ),
-    # Same recipe as pi05_tm7s_joint_delta_lora, on the 205-episode 7-task dataset
-    # collected 2026-11-25 to 11-27 (a superset of the 1125 episodes). The camera
-    # perspective changed after the 11-19 data, so do not merge it with older
-    # datasets. Each episode also ends with the recorded settle (FINISHING) and
-    # automatic return-home (HOMING) motion, so the policy also learns to drive
-    # home after the task.
+    # Same model and action convention as pi05_tm7s_joint_delta_lora, on the
+    # 205-episode, 8-task dataset collected 2026-11-25 to 2026-11-27 (68,688
+    # frames). Recipe scaled for the larger dataset: global batch 30 (10 per GPU
+    # on 3 GPUs, data parallel) for 15k steps, about 6.5 passes over the data,
+    # with openpi's batch-32 learning rate and the cosine decay ending at the
+    # last step. Steps 5000, 10000 and 14999 are kept for rollout comparison.
     TrainConfig(
-        name="pi05_tm7s_joint_delta_205ep_lora",
+        name="pi05_tm7s_joint_delta_1127_lora",
         model=pi0_config.Pi0Config(
             pi05=True,
             action_dim=32,
@@ -1154,7 +1154,13 @@ _CONFIGS = [
             wrap_rx=False,
         ),
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
-        num_train_steps=10_000,
+        num_train_steps=15_000,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=2.5e-5,
+            decay_steps=15_000,
+            decay_lr=2.5e-6,
+        ),
         freeze_filter=pi0_config.Pi0Config(
             pi05=True,
             action_dim=32,
@@ -1164,7 +1170,7 @@ _CONFIGS = [
             action_expert_variant="gemma_300m_lora",
         ).get_freeze_filter(),
         ema_decay=None,
-        batch_size=3,
+        batch_size=30,
         fsdp_devices=1,
         wandb_enabled=True,
     ),
