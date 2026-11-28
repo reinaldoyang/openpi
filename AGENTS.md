@@ -55,7 +55,12 @@ because serving their checkpoints needs the config by name.
     out-of-memory errors and speed. If 10 per GPU does not fit, fall back to
     batch 24 with about 19,000 steps (same number of passes).
   - Norm stats: `assets/pi05_tm7s_joint_delta_1127_lora/local/tm7s_joint_delta_1127/norm_stats.json`.
-  - No experiment has been trained yet.
+  - Experiment `tm7s_joint_delta_1127_205ep`, trained to step 14999 on
+    2026-11-28 on 3 GPUs (about 7.5 hours, about 44 GB per GPU, no
+    out-of-memory errors): `checkpoints/pi05_tm7s_joint_delta_1127_lora/tm7s_joint_delta_1127_205ep/{5000,10000,14999}`.
+    Training loss about 0.016 at step 5000, 0.011 at 10000 and 0.0095 at
+    14999, still falling slowly. There is no held-out loss, so choose the
+    checkpoint by rollout, not by training loss. Not yet evaluated.
 - Compute norm stats with
   `uv run scripts/compute_norm_stats.py --config-name <config>` (it runs fine on
   CPU with `JAX_PLATFORMS=cpu`). Recompute them whenever the dataset or
@@ -115,8 +120,8 @@ training, norm-stats, or serving run on it:
 
 - An inference installation needs the complete `params/` tree,
   `_CHECKPOINT_METADATA`, and the checkpoint's
-  `assets/local/<repo_id name>/norm_stats.json` (`tm7s_joint_delta_1119` or
-  `tm7s_joint_delta_1125`). `train_state/` is not
+  `assets/local/<repo_id name>/norm_stats.json` (`tm7s_joint_delta_1119`,
+  `tm7s_joint_delta_1125` or `tm7s_joint_delta_1127`). `train_state/` is not
   required. Checkpoints use JAX/Orbax; preserve every file under `params/`,
   because individual OCDBT files are not independently usable.
 
