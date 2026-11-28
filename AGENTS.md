@@ -57,10 +57,14 @@ because serving their checkpoints needs the config by name.
   - Norm stats: `assets/pi05_tm7s_joint_delta_1127_lora/local/tm7s_joint_delta_1127/norm_stats.json`.
   - Experiment `tm7s_joint_delta_1127_205ep`, trained to step 14999 on
     2026-11-28 on 3 GPUs (about 7.5 hours, about 44 GB per GPU, no
-    out-of-memory errors): `checkpoints/pi05_tm7s_joint_delta_1127_lora/tm7s_joint_delta_1127_205ep/{5000,10000,14999}`.
+    out-of-memory errors): `checkpoints/pi05_tm7s_joint_delta_1127_lora/tm7s_joint_delta_1127_205ep/{10000,14999}`
+    (step 5000 was deleted on 2026-11-28 at the user's request).
     Training loss about 0.016 at step 5000, 0.011 at 10000 and 0.0095 at
     14999, still falling slowly. There is no held-out loss, so choose the
     checkpoint by rollout, not by training loss. Not yet evaluated.
+  - Steps 10000 and 14999 (without `train_state/`) are in the private Hugging
+    Face repo `reinaldoyang5/pi05-tm7s-joint-delta-1127-205ep`, in folders
+    `10000/` and `14999/`.
 - Compute norm stats with
   `uv run scripts/compute_norm_stats.py --config-name <config>` (it runs fine on
   CPU with `JAX_PLATFORMS=cpu`). Recompute them whenever the dataset or
