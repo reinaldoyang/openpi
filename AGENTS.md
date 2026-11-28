@@ -25,9 +25,9 @@ older TCP-space datasets, checkpoints, and norm stats were deleted from this
 server. Do not mix TCP-space and joint-space artifacts, resume from one into the
 other, or compare their losses.
 
-There are three joint-space configs in `src/openpi/training/config.py`. They
+There are four joint-space configs in `src/openpi/training/config.py`. They
 share the model and action convention but use different datasets (see
-"Dataset"). Only the 1127 dataset is on this server now; the older configs stay
+"Dataset"). Only the 1128 dataset is on this server now; the older configs stay
 because serving their checkpoints needs the config by name.
 
 - `pi05_tm7s_joint_delta_lora`: 54-episode, 4-task 1119 dataset.
@@ -42,8 +42,9 @@ because serving their checkpoints needs the config by name.
   - Step 9999 (without `train_state/`) is in the private Hugging Face repo
     `reinaldoyang5/pi05-tm7s-joint-delta-1125-50ep`.
   - Norm stats: `assets/pi05_tm7s_joint_delta_1125_lora/local/tm7s_joint_delta_1125/norm_stats.json`.
-- `pi05_tm7s_joint_delta_1127_lora`: 205-episode, 8-task 1127 dataset. This is
-  the current config.
+- `pi05_tm7s_joint_delta_1127_lora`: 205-episode, 8-task 1127 dataset. It
+  replaced the lab PC's `pi05_tm7s_joint_delta_205ep_lora` (same dataset,
+  batch 3 for 10k steps), which the user dropped on 2026-11-29.
   - Recipe (confirmed by the user 2026-11-28): global batch 30 (10 per GPU on
     3 GPUs), 15,000 steps (about 6.5 passes over 68,688 frames), cosine
     schedule with warmup 1,000, peak 2.5e-5, decay ending at step 15,000.
@@ -65,6 +66,17 @@ because serving their checkpoints needs the config by name.
   - Steps 10000 and 14999 (without `train_state/`) are in the private Hugging
     Face repo `reinaldoyang5/pi05-tm7s-joint-delta-1127-205ep`, in folders
     `10000/` and `14999/`.
+- `pi05_tm7s_joint_delta_1128_lora`: 239-episode, 8-task 1128 dataset. This is
+  the current config.
+  - Recipe (user, 2026-11-29): the 1127 recipe at the same number of passes.
+    Global batch 30 on 3 GPUs, 18,000 steps (about 6.5 passes over 82,961
+    frames), cosine schedule with warmup 1,200, peak 2.5e-5, decay ending at
+    step 18,000. If fewer GPUs are free, keep 10 per GPU and scale the steps
+    to the same number of passes.
+  - Norm stats: `assets/pi05_tm7s_joint_delta_1128_lora/local/tm7s_joint_delta_1128/norm_stats.json`.
+  - Experiment `tm7s_joint_delta_1128_239ep` started 2026-11-29 at 01:37 on
+    3 GPUs (about 44 GB per GPU, about 1.5 s per step, about 7.5 hours):
+    `checkpoints/pi05_tm7s_joint_delta_1128_lora/tm7s_joint_delta_1128_239ep/`.
 - Compute norm stats with
   `uv run scripts/compute_norm_stats.py --config-name <config>` (it runs fine on
   CPU with `JAX_PLATFORMS=cpu`). Recompute them whenever the dataset or
@@ -107,8 +119,8 @@ training, norm-stats, or serving run on it:
     `CUDA_VISIBLE_DEVICES` explicitly. Without it, JAX preallocates
     `XLA_PYTHON_CLIENT_MEM_FRACTION` of memory on every visible GPU and can
     crash other users' jobs.
-  - The batch-3 configs (1119, 1125) use one GPU. The 1127 config (batch 30)
-    uses all three, data parallel (`fsdp_devices=1`); the global batch must be
+  - The batch-3 configs (1119, 1125) use one GPU. The 1127 and 1128 configs
+    (batch 30) use all three, data parallel (`fsdp_devices=1`); the global batch must be
     divisible by the number of visible GPUs.
   - With batch size 3, 10,000 steps took 79-91 minutes on 1, 2, or 3 GPUs
     alike (W&B runs 2026-10-26 to 2026-11-25). Extra GPUs only help with a
@@ -125,7 +137,8 @@ training, norm-stats, or serving run on it:
 - An inference installation needs the complete `params/` tree,
   `_CHECKPOINT_METADATA`, and the checkpoint's
   `assets/local/<repo_id name>/norm_stats.json` (`tm7s_joint_delta_1119`,
-  `tm7s_joint_delta_1125` or `tm7s_joint_delta_1127`). `train_state/` is not
+  `tm7s_joint_delta_1125`, `tm7s_joint_delta_1127` or
+  `tm7s_joint_delta_1128`). `train_state/` is not
   required. Checkpoints use JAX/Orbax; preserve every file under `params/`,
   because individual OCDBT files are not independently usable.
 
@@ -141,14 +154,14 @@ training, norm-stats, or serving run on it:
   parameters in the same recipe on the earlier TCP config).
 - `ema_decay=None`, `fsdp_devices=1`, W&B logging. The 1119 and 1125 configs
   use 10,000 steps at global batch 3 with openpi's default schedule (its
-  30,000-step decay never finishes in 10,000 steps); the 1127 config uses the
-  recipe listed under "Current setup".
+  30,000-step decay never finishes in 10,000 steps); the 1127 and 1128 configs
+  use the recipes listed under "Current setup".
 - `LeRobotTM7SDataConfig` flags for this config, which must stay as set:
   - `use_delta_pose_actions=False`: the dataset already stores deltas, so no
     `DeltaActions`/`AbsoluteActions` transform is applied.
   - `wrap_rx=False`: `WrapAngles` maps dim 3 into `[0, 2*pi)`, which was meant
     for TCP `rx`. In joint space dim 3 is joint 4 (about -22.9 to 49.7 deg in
-    the 1127 data), so
+    the 1128 data), so
     wrapping would corrupt it. The data input transforms must be only
     `LiberoInputs`.
 
@@ -164,7 +177,7 @@ Both are 7 values: six joints in radians, then gripper.
   - The delta is step-wise: each step is relative to the measured joints at the
     same step, not to the state at the start of the chunk.
   - Recorded deltas are at most about 0.053 rad (3.05 deg) per step in the
-    1127 data (0.04 rad, 2.3 deg, in the older 1119 data).
+    1128 data (0.04 rad, 2.3 deg, in the older 1119 data).
 - Because no output delta transform is applied, the policy returns a `(16, 7)`
   chunk of joint deltas plus gripper, not absolute joint targets. To execute
   step `k`, command `measured_joints_now + actions[k, :6]`, reading the
@@ -204,21 +217,44 @@ observation = {
 All joint-space datasets are LeRobot v3.0 at 15 Hz (the 16-step horizon covers
 about 1.07 seconds). The newest one is the reference.
 
-- 1127 (current): `data/tm7s_lerobot_joint_205ep_1127`, `repo_id`
-  `local/tm7s_joint_delta_1127`. 205 episodes, 68,688 frames (157-951 per
-  episode), 8 tasks, collected 2026-11-25 (50 episodes, the same as the 1125
-  set), 2026-11-26 (76) and 2026-11-27 (79).
-  - Converted with `teleoperation.convert_tm7s_to_lerobot` (LeRobot 0.4.4,
-    `action_space: joint`); see `tm7s_conversion_manifest.json` in the folder.
-  - Verified on all frames (2026-11-27): contiguous indices and 15 Hz
-    timestamps, episode metadata consistent with the data, both videos decode
-    to 68,688 frames, no NaNs, state equals the auxiliary measured joints,
+- 1128 (current): `data/tm7s_lerobot_joint_239ep_1128`, `repo_id`
+  `local/tm7s_joint_delta_1128`. 239 episodes, 82,961 frames (157-951 per
+  episode), 8 tasks, collected 2026-11-25 (50 episodes, 11,119 frames),
+  2026-11-26 (76, 32,647), 2026-11-27 (79, 24,922) and 2026-11-28 (34,
+  14,273: 20 "all the cups", 14 "paper cup"). The first three days are
+  exactly the 1127 dataset.
+  - Converted on this server on 2026-11-29 from `data/tm7s_raw` (1.7 GB raw,
+    239 episodes in one folder per task) with `tm7s_teleop_rtrs` commit
+    `bae2ce3`, cloned at `/data/reinaldoyang/tm7s_teleop_rtrs`, in openpi's
+    environment (LeRobot 0.4.4, OpenCV). It took about 95 minutes:
+
+    ```bash
+    HF_DATASETS_CACHE=/data/reinaldoyang/hf_cache/datasets \
+    HF_LEROBOT_HOME=/data/reinaldoyang/hf_cache/lerobot TMPDIR=/data/reinaldoyang/tmp \
+    uv run python /data/reinaldoyang/tm7s_teleop_rtrs/teleoperation/convert_tm7s_to_lerobot.py \
+      --raw-root data/tm7s_raw --output-root data/tm7s_lerobot_joint_239ep_1128 \
+      --repo-id local/tm7s_joint_delta_1128 --action-space joint --expected-episodes 239
+    ```
+
+    The converter refuses to write over an existing output folder. Episodes
+    are sorted by name (their timestamps), so `--max-episodes N` takes the
+    oldest N.
+  - Verified on all frames (2026-11-29): contiguous indices and 15 Hz
+    timestamps, episode metadata consistent with the data, both videos have
+    82,961 frames, no NaNs, state equals the auxiliary measured joints,
     gripper state `(85 - width_mm) / 85`, gripper commands only 0/85 mm.
+  - Each episode ends with the recorded settle and automatic return-home
+    motion, so the policy also learns to drive home after the task. The
+    camera perspective changed after the 1119 data, so never merge these
+    episodes with the 1119 dataset.
   - Idle frames (zero joint delta) occur only in runs under 1 second, at
     episode start/end and around gripper actions. Cup tasks sometimes close
     the jaws to under 3 mm.
 - Older datasets, no longer on this server; their norm stats and checkpoints
   remain:
+  - 1127: `data/tm7s_lerobot_joint_205ep_1127`, `local/tm7s_joint_delta_1127`.
+    The first 205 episodes (68,688 frames) of the 1128 dataset; rebuild it with
+    `--max-episodes 205`.
   - 1125: `data/tm7s_lerobot_joint_50ep_1125`, `local/tm7s_joint_delta_1125`.
     50 episodes, 11,119 frames, single bowl task. A first copy was taken
     mid-conversion (truncated parquet files); if a dataset will not open,
@@ -229,7 +265,7 @@ about 1.07 seconds). The newest one is the reference.
 - Both cameras use AV1 video, decoded with the PyAV backend.
 - `auxiliary.*` columns (raw joints, gripper widths in mm) are not model inputs.
 - The prompt is the per-episode `task`. Use these exact strings at inference
-  (1127 tasks):
+  (1128 counts; 1127 had 10 "all the cups" and 11 "paper cup" episodes):
   - 60 episodes: `Pick up the bowl and place it in the green basket`
   - 50 episodes: `Pick up the orange cup and place it in the red basket`
   - 26 episodes: `Pick up all the bowls and place it in the green basket and Pick up all the cups and place it in the red basket`
@@ -238,8 +274,8 @@ about 1.07 seconds). The newest one is the reference.
     capitalized spelling at inference.
   - 24 episodes: `Pick up all the bowls and place it in the green basket`
   - 20 episodes: `Pick up the white cup and place it in the red basket`
-  - 11 episodes: `Pick up the paper cup and place it in the red basket`
-  - 10 episodes: `Pick up all the cups and place it in the red basket`
+  - 30 episodes: `Pick up all the cups and place it in the red basket`
+  - 25 episodes: `Pick up the paper cup and place it in the red basket`
 - The 1119 checkpoint was trained on different strings, including
   `Pick up all the bowl and place it in the green basket` and the lowercase
   multi-object task. Use the 1119 strings with that checkpoint.
@@ -275,8 +311,9 @@ repository (`--teleop-root`, default `/home/reinaldoyang/tm7s_keyboard_teleop`).
 The modules are `teleoperation.tmrtc_cartesian_xyz_teleop`,
 `teleoperation.tmrtc_data_collection` and
 `testing.tmrtc_cartesian_hold_test`. The joint dataset was collected and
-converted with `tm7s_teleop_rtrs` (converter commit `bae2ce3`). Neither repo is
-on the training server.
+converted with `tm7s_teleop_rtrs` (converter commit `bae2ce3`). Only
+`tm7s_teleop_rtrs` is on the training server
+(`/data/reinaldoyang/tm7s_teleop_rtrs`, for conversion).
 
 On the lab machine, find the joint-mode TMRTC primitives the joint collector
 used (mode settings packet, joint target packet, units) and reuse them. Do not
@@ -325,20 +362,22 @@ The following were verified against the current file:
 
 ### Facts for limit design
 
-These are diagnostics, not safety limits. The newest dataset (currently 1127)
+These are diagnostics, not safety limits. The newest dataset (currently 1128)
 is the reference; update these figures when a newer dataset is collected.
 
-- 1127 action deltas peak at 3.05, 2.96, 3.04, 2.89, 2.48, 2.04 deg for
-  joints 1-6 (99.9th percentile 2.93, 2.64, 2.83, 2.69, 1.67, 1.89 deg).
+- 1128 action deltas peak at 3.05, 2.96, 3.04, 2.89, 2.48, 2.04 deg for
+  joints 1-6 (99.9th percentile 2.92, 2.69, 2.82, 2.68, 1.71, 1.88 deg).
 - Each delta is commanded minus measured at the same step: the controller's
   tracking offset, not per-step motion. Do not treat it as a velocity.
-- 1127 measured joint speed: 99.9th percentile about 24 deg/s on every
+- 1128 measured joint speed: 99.9th percentile about 24 deg/s on every
   collection day (joints 1-4 and 6), consistent with a collection limit near
-  25 deg/s. Brief peaks reach 29.9, 29.4, 29.9, 29.8, 23.8, 27.9 deg/s for
+  25 deg/s. Brief peaks reach 30.0, 29.4, 30.0, 29.8, 23.8, 27.9 deg/s for
   joints 1-6. The configured value is not recorded in the dataset; confirm it
   with the user before using it in a controller.
-- 1127 state ranges (deg), joints 1-6: 105.7 to 221.4, -42.4 to 38.0,
-  -124.6 to -37.9, -22.9 to 49.7, -116.3 to -68.0, 115.9 to 225.1.
+- 1128 state ranges (deg), joints 1-6: 105.7 to 221.4, -42.4 to 38.0,
+  -125.9 to -37.9, -22.9 to 49.7, -116.6 to -46.3, 115.9 to 232.1. The
+  2026-11-28 episodes widened joints 3, 5 and 6; the 1127 checkpoints saw
+  -124.6 to -37.9, -116.3 to -68.0 and 115.9 to 225.1 for those joints.
 - Reject or stop on any predicted delta well outside the recorded range instead
   of clipping silently.
 - Older data, for its own checkpoint only: 1125 deltas peak at 3.05, 2.55,

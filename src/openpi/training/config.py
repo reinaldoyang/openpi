@@ -1174,6 +1174,46 @@ _CONFIGS = [
         fsdp_devices=1,
         wandb_enabled=True,
     ),
+    # The 1127 recipe on the 239-episode, 8-task dataset (the 1127 episodes plus
+    # 34 collected 2026-11-28; 82,961 frames). Global batch 30 on 3 GPUs for 18k
+    # steps keeps about the same 6.5 passes; warmup scaled to 1/15 of the run.
+    TrainConfig(
+        name="pi05_tm7s_joint_delta_1128_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_dim=32,
+            action_horizon=16,
+            max_token_len=80,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotTM7SDataConfig(
+            repo_id="local/tm7s_joint_delta_1128",
+            root="data/tm7s_lerobot_joint_239ep_1128",
+            use_delta_pose_actions=False,
+            wrap_rx=False,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        num_train_steps=18_000,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_200,
+            peak_lr=2.5e-5,
+            decay_steps=18_000,
+            decay_lr=2.5e-6,
+        ),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_dim=32,
+            action_horizon=16,
+            max_token_len=80,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=30,
+        fsdp_devices=1,
+        wandb_enabled=True,
+    ),
     #
     # ALOHA Sim configs. This config is used to demonstrate how to train on a simple simulated environment.
     #
