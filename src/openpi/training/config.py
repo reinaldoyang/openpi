@@ -1131,6 +1131,43 @@ _CONFIGS = [
         fsdp_devices=1,
         wandb_enabled=True,
     ),
+    # Same recipe as pi05_tm7s_joint_delta_lora, on the 205-episode 7-task dataset
+    # collected 2026-11-25 to 11-27 (a superset of the 1125 episodes). The camera
+    # perspective changed after the 11-19 data, so do not merge it with older
+    # datasets. Each episode also ends with the recorded settle (FINISHING) and
+    # automatic return-home (HOMING) motion, so the policy also learns to drive
+    # home after the task.
+    TrainConfig(
+        name="pi05_tm7s_joint_delta_205ep_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_dim=32,
+            action_horizon=16,
+            max_token_len=80,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotTM7SDataConfig(
+            repo_id="local/tm7s_joint_delta_1127",
+            root="data/tm7s_lerobot_joint_205ep_1127",
+            use_delta_pose_actions=False,
+            wrap_rx=False,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        num_train_steps=10_000,
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_dim=32,
+            action_horizon=16,
+            max_token_len=80,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=3,
+        fsdp_devices=1,
+        wandb_enabled=True,
+    ),
     #
     # ALOHA Sim configs. This config is used to demonstrate how to train on a simple simulated environment.
     #
