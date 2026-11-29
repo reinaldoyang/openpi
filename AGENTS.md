@@ -34,6 +34,9 @@ because serving their checkpoints needs the config by name.
   - Experiment `tm7s_joint_delta_54ep`, trained to step 9999 on 2026-11-20:
     `checkpoints/pi05_tm7s_joint_delta_lora/tm7s_joint_delta_54ep/9999`. Not yet
     evaluated or selected.
+  - Hugging Face `reinaldoyang5/pi05-tm7s-joint-delta-54ep` (params plus
+    norm-stat assets). Deleted from the lab PC on 2026-11-26; re-download from
+    Hugging Face if needed.
   - Norm stats: `assets/pi05_tm7s_joint_delta_lora/local/tm7s_joint_delta_1119/norm_stats.json`.
 - `pi05_tm7s_joint_delta_1125_lora`: 50-episode, single-task 1125 dataset.
   - Experiment `tm7s_joint_delta_1125_50ep`, trained to step 9999 on
@@ -41,6 +44,8 @@ because serving their checkpoints needs the config by name.
     `checkpoints/pi05_tm7s_joint_delta_1125_lora/tm7s_joint_delta_1125_50ep/{5000,9999}`.
   - Step 9999 (without `train_state/`) is in the private Hugging Face repo
     `reinaldoyang5/pi05-tm7s-joint-delta-1125-50ep`.
+    On the lab PC it is downloaded to
+    `checkpoints/pi05_tm7s_joint_delta_1125_lora/tm7s_joint_delta_1125_50ep/hf`.
   - Norm stats: `assets/pi05_tm7s_joint_delta_1125_lora/local/tm7s_joint_delta_1125/norm_stats.json`.
 - `pi05_tm7s_joint_delta_1127_lora`: 205-episode, 8-task 1127 dataset. It
   replaced the lab PC's `pi05_tm7s_joint_delta_205ep_lora` (same dataset,
@@ -66,6 +71,9 @@ because serving their checkpoints needs the config by name.
   - Steps 10000 and 14999 (without `train_state/`) are in the private Hugging
     Face repo `reinaldoyang5/pi05-tm7s-joint-delta-1127-205ep`, in folders
     `10000/` and `14999/`.
+    On the lab PC they are downloaded to
+    `checkpoints/pi05_tm7s_joint_delta_1127_lora/tm7s_joint_delta_1127_205ep/hf/<step>`
+    (step 14999 loads and infers there, 2026-11-28).
 - `pi05_tm7s_joint_delta_1128_lora`: 239-episode, 8-task 1128 dataset. This is
   the current config.
   - Recipe (user, 2026-11-29): the 1127 recipe at the same number of passes.
@@ -289,85 +297,120 @@ about 1.07 seconds). The newest one is the reference.
 - Dependency compatibility requires the repository's `pyarrow<26` override;
   use the committed `uv.lock`.
 
-## Tools that still assume TCP space
+## Offline evaluation still assumes TCP space
 
-These were written for the earlier Cartesian models and are not compatible with
-the joint-delta policy as they stand:
+`examples/tm7s/evaluate_offline.py` reports TCP position error in metres from
+action dims 0-2, so it does not fit the joint-delta policy. Joint-space
+evaluation needs per-joint error in radians (optionally TCP error through
+forward kinematics). Adapt it only when the user asks. It must never be
+repurposed to send robot commands.
 
-- `examples/tm7s/evaluate_offline.py` reports TCP position error in metres from
-  action dims 0-2. Joint-space evaluation needs per-joint error in radians
-  (optionally TCP error through forward kinematics). It must never be
-  repurposed to send robot commands.
-- `examples/tm7s/rollout.py` streams Cartesian TCP targets. See the next
-  section for what must change.
+## Joint-space rollout (`rollout.py --action-space joint`)
 
-Build or adapt either only when the user asks. A rollout client must start in
-prediction-only mode and follow the safety rules above. Ask the user for the
-confirmed safety limits before implementing command execution.
+`examples/tm7s/rollout.py` has a joint mode, the default. `--action-space tcp`
+keeps the archived TCP path working. Usage and the full guard list are in
+`examples/tm7s/README.md`.
 
-## Adapting `examples/tm7s/rollout.py` to joint space
+- Hardware primitives still come from `tm7s_keyboard_teleop`, now including
+  `testing.tmrtc_joint_hold_test` (S/J setting framing,
+  `build_tmrtc_joint_target`). The joint dataset was recorded with
+  `~/moxi_teleop/tm7s_moxi_teleop` (`moxi_teleop_live.py`). Joint mode copies
+  its TMRTC settings: S/J, 50 Hz / 20 ms, acceleration time 2000 ms, gain 1,
+  a per-joint cap with a 0.3 s ramp (`ramp_track`), its arm-point limit
+  (`limit_point_speed`: elbow, wrist, flange and gripper tip below 200 mm/s,
+  because TMflow's reduced-speed stop is 250 mm/s), `TCP_NODELAY`, and its
+  RobotBase box (220.3..640, -349.9..460.3, 239.5..500 mm), matched to the
+  collector on 2026-11-26 (user). All 50 episodes of the 1125 data used it;
+  they reach y 436 mm, beyond the earlier 390.3 mm rollout limit.
+  The joint cap is 25 deg/s (user, 2026-11-26; 1125 data was collected at
+  20 deg/s, 1119 at 17). The arm-point limit is what keeps multi-joint motion
+  under TMflow's limit.
+- State: measured joints (rad) plus gripper `(85 - width) / 85`. During step
+  `k`, every 50 Hz send re-targets `measured_joints_now + actions[k, :6]`
+  with fresh feedback (`JointCommandFilter.refresh_target`). While the step
+  is live the limiter tracks without its brake-to-target term (`track=True`);
+  the recorded deltas are already post-ramp commands, so braking again cost
+  speed. Acceleration stays at 83 deg/s² (the demos' commands peaked at
+  about 120 deg/s² p99; a 4x cap was rejected as too far above them). When the
+  step expires each joint decelerates to rest at the cap (no reversal), then
+  holds. The settle term for fixed targets is one send period (0.02 s).
+  Simulated with a robot model fitted to the 1125 demos (first-order lag
+  0.08 s plus 0.02 s dead time), this raised rollout speed from about 35% to
+  73% of teleop with perfect actions (2026-11-26). Measured on 8 live runs
+  the same day (290 s): 88% of teleop joint speed while moving, but moving
+  only 80% of the time (teleop 97%), 73% overall. 10% of the time was lost
+  to steps expiring 20-40 ms before the next was applied (fixed with
+  `JOINT_STEP_EXPIRY_GRACE_SECONDS = 0.05`), 21% to chunk-boundary stops
+  (`--overlap-steps` addresses these). Policy deltas matched the demos'.
+  Joint runs write `rollout_logs/<time>_feedback.csv` and (live)
+  `<time>_sends.csv` (`--log-dir`; git-ignored, separate from the image
+  captures in `rollout_captures/`).
+- `--camera-exposure` defaults to `sim` (user, 2026-11-27): the fixed
+  RealSense settings of `~/tm_robot_sim_rei` (exposure 333 x100 us, gain 40,
+  auto white balance, 60 Hz), restored on exit. The policy still worked with
+  them, although the training data used auto exposure. `auto` leaves the
+  cameras untouched (training-data conditions). The mode is logged in
+  `episodes.csv`.
+  The MOXI collector (`moxi_teleop_live.py --camera-exposure`) uses the same
+  `sim` default since 2026-11-27, so datasets after 1125 are recorded with it.
+- Episode tagging (user, 2026-11-26): after each stop the operator presses
+  Up (success) or Down (fail); `rollout_logs/episodes.csv` gets one row per
+  episode with the stop reason, settings, and the matching frames and CSV
+  logs. Use it for success rates and to pick normal (successful) runs for the
+  torque baseline.
+- `examples/tm7s/rollout_viewer.py` (user, 2026-11-26) is a localhost-only
+  review page for those episodes and logs (port 8770), with a guarded
+  "Delete all" for `rollout_logs/` CSVs and `rollout_captures/` frames.
+  Its "Initial-state GIF" button (user, 2026-11-29) builds a GIF of the
+  table-camera S start frames of every episode with one prompt (shown in the
+  page, with a download; nothing is written to disk). Frames are drawn by
+  `make_capture_gif.py`. The Summary view lists success rate per task
+  instruction plus overall (success / (success + fail); untagged excluded).
+- Collision detection (user, 2026-11-26): the user chose torque-based
+  detection over a joint-angle model residual. Joint mode requests TMRTS
+  `Joint_Torque` (float[6], mNm) and `TCP_Force` (float[3], N) and logs them
+  in `<time>_feedback.csv`; the names come from Techman's data-table docs and
+  were not yet confirmed on this controller (`--no-tmrts-torque` if rejected).
+  No stop uses them yet: derive a threshold from logged normal runs first
+  (torque depends on pose, acceleration and payload). TMflow's own
+  safety-rated collision settings remain the primary protection.
+  Gripper commands are 0 mm / 85 mm.
+- Policy steps stay at 15 Hz. A dedicated thread sends S/J targets at
+  50 Hz under `command_lock`, so GUI drawing (about 11 ms per preview) cannot
+  delay them. A startup warm-up inference covers the server's first-request
+  JIT compile, which exceeded the 10 s inference timeout on 2026-11-21.
+- Chunk cycle: run the 16 steps at 15 Hz while the command streams at 50 Hz,
+  then infer the next chunk immediately while the command finishes moving to
+  the last target. The settle wait (all joints within 0.2 deg) was removed as
+  the default on 2026-11-21 to shorten the pauses between chunks; the wait
+  for gripper moves was removed on 2026-11-26 (user: "make it like teleop"),
+  because it paused the arm 1.2-1.6 s per grasp and the demos kept the arm
+  moving during 74% of gripper motion. `--settle-before-inference` restores
+  both waits. TCP mode still settles.
+- `--overlap-steps N` (added 2026-11-21) overlaps inference with execution:
+  request when N steps remain, skip the steps executed since the request,
+  splice the rest. Joint-mode default 3 since 2026-11-26 (user); `0` turns it
+  off. On the robot at N=4 the arm was live 99.7% of a 68 s run and the
+  step-to-step delta changes matched runs without overlap; the largest ones
+  fall at chunk switches in both modes. Real-time chunking (RTC) is the next
+  option if chunk switches look jerky.
+- Guards stop the rollout and never clip silently: predicted delta above
+  4 deg, travel above 90 deg from the joints at `S`, URDF joint limits, FK
+  target TCP outside the box (+5 mm), measured TCP outside the box, FK vs
+  measured TCP above 10 mm, joint tracking above 8 deg. FK is hard-coded from
+  `~/moxi_teleop/tm7s_p1/urdf/tm7s_p1.urdf` with a TCP offset calibrated at
+  startup. Uncalibrated FK error is about 3 mm.
+- Prediction-only runs the same guards on the simulated steps and prints
+  per-chunk delta peaks and out-of-range joint warnings.
+- The limits are PC-side defaults derived from the collector and the data,
+  not safety-rated limits confirmed by the user. Confirm them with the user
+  before live policy actuation.
+- `--self-test` covers FK, the ramp limiter, the guards, and joint packet
+  framing. An offline simulation with fake hardware confirmed 50 Hz sends,
+  speed within the cap, and no sends in prediction-only mode. Nothing has run
+  on the real robot yet.
 
-Ask the user whether to add a joint mode to `rollout.py` or write a separate
-script. Keep the TCP path working, because the archived TCP checkpoint still
-depends on it.
-
-### Hardware dependencies
-
-`rollout.py` imports its hardware primitives from the `tm7s_keyboard_teleop`
-repository (`--teleop-root`, default `/home/reinaldoyang/tm7s_keyboard_teleop`).
-The modules are `teleoperation.tmrtc_cartesian_xyz_teleop`,
-`teleoperation.tmrtc_data_collection` and
-`testing.tmrtc_cartesian_hold_test`. The joint dataset was collected and
-converted with `tm7s_teleop_rtrs` (converter commit `bae2ce3`). Only
-`tm7s_teleop_rtrs` is on the training server
-(`/data/reinaldoyang/tm7s_teleop_rtrs`, for conversion).
-
-On the lab machine, find the joint-mode TMRTC primitives the joint collector
-used (mode settings packet, joint target packet, units) and reuse them. Do not
-write new protocol code.
-
-### Code that assumes TCP space
-
-The following were verified against the current file:
-
-- **`ObservationSource.capture`**
-  - State is built from `feedback.state.base_pose` (mm/deg converted to
-    m/rad). Use the measured joints instead (`feedback.state.joints`; check its
-    units in the teleop repo; the model needs radians).
-  - The gripper state uses `(85 - width) / (85 - 6.5)`. The joint dataset uses
-    `(85 - width_mm) / 85` (verified on all 32,994 frames). The old formula
-    differs by up to 0.076, so change the span to 85.
-- **`CommandFilter`**
-  - It converts an absolute TCP pose to mm/deg, clips to the RobotBase
-    workspace, locks orientation (`lock_orientation=True`), and rate-limits
-    translation and orientation.
-  - Replace it with a joint filter: target `measured_joints_now +
-    actions[k, :6]`, converted rad to deg, with a fresh, non-stale feedback
-    read every tick.
-  - Add per-joint position, speed and acceleration limits, and a TCP workspace
-    check through forward kinematics.
-- **`RolloutRuntime._build_cartesian_setting` / `_start_live_hold` / `_tick`**
-  - They send the Cartesian mode settings (`,8,`), build the filter from
-    `state.base_pose`, and send `build_tmrtc_pose_target(pose)`. All of these
-    need joint-mode equivalents.
-- **`RolloutRuntime._request_inference_if_needed` and the loop in `run`**
-  - The settle check before inference uses `INFERENCE_SETTLED_POSITION_MM` /
-    `INFERENCE_SETTLED_ORIENTATION_DEG`.
-  - Live tracking aborts at `TRACKING_ABORT_MM` /
-    `MAX_TRACKING_ORIENTATION_ERROR_DEG`.
-  - Both use the Cartesian `pose_error`. Use joint-space errors or forward
-    kinematics instead.
-- **Gripper width**
-  - `RolloutGripper` commands 6.5 mm on CLOSE. During joint data collection,
-    the commanded widths were exactly 0 mm (closed) and 85 mm (open).
-  - Decision (user, 2026-11-20): joint mode commands exactly 0 mm on CLOSE and
-    85 mm on OPEN, matching collection.
-  - `GRIPPER_CLOSED_WIDTH_MM = 6.5` is also the TCP model's gripper-state
-    span, so do not edit it. Give joint mode its own close width (0 mm) and
-    state span (85 mm).
-  - `_apply_gripper` hysteresis (close `>= 0.70`, open `<= 0.30`) can stay.
-
-### Facts for limit design
+### Facts for limit design (joint mode)
 
 These are diagnostics, not safety limits. The newest dataset (currently 1128)
 is the reference; update these figures when a newer dataset is collected.
@@ -391,20 +434,11 @@ is the reference; update these figures when a newer dataset is collected.
   3.04, 2.85, 2.48, 1.93 deg (speed up to about 25 deg/s); 1119 deltas peak at
   2.34, 2.29, 2.33, 2.25, 2.15, 1.61 deg (17 deg/s limit).
 
-### Keep unchanged
-
-- Prediction-only default, `--enable-actuation` plus Enter confirmation, and
-  `--hold-only`.
-- Stale feedback/camera checks and camera skew check.
-- `MAX_JOINT_CHANGE_PER_SAMPLE_DEG` feedback check.
-- Inference timeout and stale-result rejection.
-- Generation invalidation (X), software stop, and guarded joint home.
-
 ### Validation order
 
-1. Prediction-only against the policy server, logging predicted joint targets.
-2. Compare those targets with the dataset ranges.
-3. `--hold-only` stop test.
+1. Prediction-only against the policy server.
+2. Compare the printed per-chunk deltas with the dataset ranges.
+3. `--enable-actuation --hold-only` stop test.
 4. Live actuation, only with explicit user approval each session.
 
 ## Local inference
@@ -417,10 +451,11 @@ uv run python -c "import jax; print(jax.devices())"
 # CUDA_VISIBLE_DEVICES as described in "Training server environment".
 XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/serve_policy.py \
   policy:checkpoint \
-  --policy.config=pi05_tm7s_joint_delta_lora \
-  --policy.dir=checkpoints/pi05_tm7s_joint_delta_lora/tm7s_joint_delta_54ep/<step> \
-  --port=8000
+  --policy.config=pi05_tm7s_joint_delta_1125_lora \
+  --policy.dir=checkpoints/pi05_tm7s_joint_delta_1125_lora/tm7s_joint_delta_1125_50ep/hf
 ```
+
+Server options such as `--port` must come before `policy:checkpoint`.
 
 If the PaliGemma tokenizer cannot be downloaded automatically, place
 `paligemma_tokenizer.model` at
@@ -435,3 +470,27 @@ If the PaliGemma tokenizer cannot be downloaded automatically, place
 - The TCP bowl checkpoint (step 9999) is still in the private Hugging Face repo
   `Reinaldoyang/pi05-tm7s-bowl-green-basket`. It uses absolute TCP pose actions
   and is not interchangeable with the joint-space policy.
+
+### TCP mode of `rollout.py` (`--action-space tcp`)
+
+These notes describe the TCP path of `examples/tm7s/rollout.py` (usage in
+`examples/tm7s/README.md`). `examples/tm7s/evaluate_offline.py` must not be
+repurposed to send robot commands.
+
+- It imports the TMRTS/TMRTC, RealSense, Robotiq, workspace, and guarded-home
+  code from the sibling `~/tm7s_keyboard_teleop` repository, so rollout and
+  data collection share one hardware implementation. Do not change limits in
+  that repository for rollout purposes; override them in `rollout.py`.
+- It is prediction-only by default. `--enable-actuation --hold-only` streams
+  only the measured pose to commission the `X`/Mode-7 stop;
+  `--enable-actuation` alone executes policy output.
+- Control is stop-and-observe: infer while holding, execute one 16-action
+  chunk at 15 Hz, decelerate, settle, repeat. Orientation is locked to the
+  startup pose unless `--enable-policy-orientation` is passed.
+- Default translation limits match teleop: 75 mm/s and 300 mm/s².
+- The z ceiling is raised 5 mm above the teleop workspace
+  (`Z_CEILING_EXTENSION_MM`), because training data sits at the ceiling. Policy
+  targets up to 20 mm outside the workspace are clipped to its edge
+  (`NEAR_MISS_CLIP_MM`); further outside triggers a software stop.
+- Each `S` press saves table/wrist frames to the ignored `rollout_captures/`.
+- `X` is a software stop, not a safety-rated emergency stop.

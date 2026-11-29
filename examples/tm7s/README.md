@@ -117,6 +117,32 @@ uv run --locked --group tm7s-rollout \
   examples/tm7s/rollout.py --self-test
 ```
 
+`--action-space joint` (the default) runs the current joint-space policy
+(`pi05_tm7s_joint_delta_lora`). `--action-space tcp` runs the archived
+absolute-TCP models (`pi05_tm7s_finetune`, `pi05_tm7s_multitask_finetune`). The
+client and server must use the same action space. A TCP server read as joint
+deltas trips the delta guard and stops.
+
+Prediction-only and live policy rollouts need the policy server running in a
+separate terminal (it listens on port 8000 by default). For the joint model
+downloaded from Hugging Face (`reinaldoyang5/pi05-tm7s-joint-delta-1125-50ep`):
+
+```bash
+XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/serve_policy.py \
+  policy:checkpoint \
+  --policy.config=pi05_tm7s_joint_delta_1125_lora \
+  --policy.dir=checkpoints/pi05_tm7s_joint_delta_1125_lora/tm7s_joint_delta_1125_50ep/hf
+```
+
+For the archived TCP bowl model, use `--policy.config=pi05_tm7s_finetune
+--policy.dir=checkpoints/pi05_tm7s_finetune/tm7s_bowl_green_basket_lora/9999`
+and pass `--action-space tcp` to `rollout.py`.
+
+Server options such as `--port` must come before `policy:checkpoint`, for
+example `serve_policy.py --port=8000 policy:checkpoint ...`. If the server runs
+on another machine, pass `--policy-host <ip> --policy-port <port>` to
+`rollout.py`.
+
 The rollout defaults to prediction-only. It opens TMRTS, both cameras, and the
 gripper for observation, but it does not open TMRTC or send robot targets:
 
@@ -124,10 +150,22 @@ gripper for observation, but it does not open TMRTC or send robot targets:
 uv run --locked --group tm7s-rollout examples/tm7s/rollout.py
 ```
 
+`--prompt "<task>"` sets the starting task (default: task 1). While stopped,
+the number keys switch to one of the training prompts of the selected action
+space (shown in the window and terminal; 4 for joint, 5 for TCP); press `S` to
+start with it.
+
+In joint mode, prediction-only still runs every step through the joint guards
+(delta, travel, URDF limits, FK workspace), so a guard violation stops the
+rollout exactly as it would in live mode. Each chunk prints its peak per-joint
+delta and gripper range, and warns if the measured joints are outside the
+training data's q01-q99 range.
+
 The focused Pygame window displays the live table and wrist RGB feeds side by
 side, continues refreshing them at 15 Hz while policy inference runs in the
 background, and uses these controls:
 
+- Number keys: choose the task prompt (ignored while running; press `X` first).
 - `S`: start a fresh inference generation.
 - `X`: latch stopped, invalidate in-flight inference, and clear the action
   chunk. In live mode it also sends TMRTC Mode-7 stop and requires its
@@ -137,6 +175,11 @@ background, and uses these controls:
   explicitly open the gripper, execute the guarded joint-home trajectory, and
   remain stopped at home. Opening happens before homing and can drop a held
   object, so clear the gripper area first.
+- `Up` / `Down`: after an episode stops (`X`, a guard stop, or `H`), tag it
+  success / fail. One row per episode (start time, duration, outcome, stop
+  reason, prompt, policy steps, settings, and the matching start frames and
+  CSV logs) goes to `rollout_logs/episodes.csv`. Episodes not tagged before
+  the next `S` or exit are saved as `untagged`. Hold-only runs are not logged.
 - `Escape`: stop and exit.
 
 The initial live controller is deliberately stop-and-observe: it holds the
@@ -148,6 +191,86 @@ open at `<=0.3`). The z ceiling is raised 5 mm above the teleop workspace.
 Predictions up to 20 mm outside the RobotBase workspace are clipped to its
 edge; predictions further outside stop the rollout.
 
+### Joint action space
+
+Joint mode follows the MOXI collector that recorded the joint dataset:
+
+- State is measured `joint_1..joint_6` (rad) plus gripper `(85 - width) / 85`.
+- Each action row is a joint delta relative to the joints measured at that
+  step. During 15 Hz policy step `k`, every 50 Hz send re-targets
+  `measured_joints_now + actions[k, :6]` with fresh TMRTS feedback, so the
+  command leads the arm by the delta as in the demos. While a step is live
+  the limiter tracks this moving lead without braking toward it (speed,
+  acceleration and arm-point caps still apply). When the step ends without a
+  new one (for example during inference), every joint decelerates to rest at
+  the acceleration cap, never reversing, and holds there.
+  In a simulation fitted to the 1125 demos (perfect actions), the old scheme
+  (one target per 15 Hz step, 0.1 s settle braking) reached about 35% of
+  teleop speed; the current one reaches about 73%.
+- Joint runs log every TMRTS reading (`<time>_feedback.csv`: joints, TCP,
+  `Joint_Torque` in mNm, `TCP_Force` in N) and, when actuating, every 50 Hz
+  send (`<time>_sends.csv`: measured, target, command, live delta, arm-point
+  limiting) to `--log-dir` (default `rollout_logs/`, separate from the image
+  captures in `rollout_captures/`). Joint mode asks
+  TMRTS for `Joint_Torque` and `TCP_Force` on top of the collector's items
+  and prints their first values at startup; `--no-tmrts-torque` skips them if
+  the controller rejects the names. They are logged only, to build a
+  collision threshold from normal runs; no stop uses them yet.
+- TMRTC joint mode (S/J) with acceleration time 2000 ms and gain 1. Commands
+  stream at 50 Hz (20 ms interval) through a per-joint speed ramp: 25 deg/s,
+  about 83 deg/s² (`--max-joint-speed-deg-s`, `--max-joint-accel-deg-s2`).
+- As in the collector, each 50 Hz step is also shrunk so the elbow, wrist,
+  flange and gripper tip stay below 200 mm/s (`--max-arm-point-speed-mm-s`,
+  must be below TMflow's 250 mm/s reduced-speed stop). Without it, five joints
+  at 25 deg/s can move the tip at about 500 mm/s. Each chunk report prints how
+  many sends the limit slowed.
+- The policy still runs at 15 Hz (one action row per 1/15 s). The 50 Hz
+  stream only moves the command smoothly toward the current 15 Hz target, and
+  runs in its own thread so GUI drawing and inference cannot delay it.
+- At startup, one warm-up inference (no robot command) makes the server
+  compile the model before `S` can be pressed. Otherwise the first inference
+  can exceed the 10 s timeout.
+- After each chunk, the next inference starts at once while the command
+  keeps moving to the chunk's last target, as in teleop: it waits for neither
+  the arm nor a gripper move. `--settle-before-inference` restores the old
+  behaviour: let the command land, wait for the gripper, and wait until every
+  joint is within 0.2 deg. Each cycle prints
+  `Cycle: chunk ..., wait before inference ..., inference ..., total gap ...`.
+- `--camera-exposure {sim,auto}` (default `sim`). `sim` applies the fixed
+  settings that `~/tm_robot_sim_rei` was tuned to (capture
+  `exposure_only_33ms_g40`): exposure option 333 (100 us units), gain 40, auto
+  white balance, 60 Hz anti-flicker, on both cameras. The previous options are
+  restored on exit. The policy still works with them, although the training
+  data used auto exposure. `auto` leaves both RealSense cameras at their
+  defaults (auto exposure and white balance), as in the training data.
+  `episodes.csv` records the mode per episode.
+- `--overlap-steps N` (joint-mode default 3; `0` turns it off) overlaps
+  inference with execution. The next
+  chunk is requested when N steps of the current chunk remain. When it
+  arrives, its first k actions are skipped (k = steps executed since the
+  request) and the rest replaces the remaining old actions, so the arm does
+  not pause between chunks. Each delta is applied to the joints measured at
+  its own step, so switching chunks does not jump the target. Each switch
+  prints `Cycle: inference ..., skipped k stale steps, no pause` (or how long
+  the arm waited if the chunk arrived too late). Joint mode only.
+- Guards (software stop on violation, never silent clipping):
+  - any predicted delta above 4 deg (`--max-policy-delta-deg`; recorded
+    deltas peak near 2.3 deg);
+  - per-joint travel above 90 deg from the joints at `S`
+    (`--max-joint-travel-deg`), and the URDF joint limits;
+  - FK target TCP outside the collector's RobotBase box (+5 mm): x 220.3..640,
+    y -349.9..460.3, z 239.5..500 mm, the box the 1125 data was recorded with
+    (`moxi_teleop_live.py`). FK uses the
+    URDF in `~/moxi_teleop/tm7s_p1/urdf/tm7s_p1.urdf`, with a TCP offset
+    calibrated at startup. Every feedback sample checks FK against the
+    measured TCP (10 mm limit);
+  - the measured TCP leaving the box;
+  - joint tracking error above 8 deg.
+- Gripper commands are exactly 0 mm (close) and 85 mm (open), with the same
+  hysteresis.
+
+These are PC-side limits, not safety-rated limits.
+
 Commission the `X` path before allowing policy output. With the workspace
 clear, RobotBase selected, reduced controller limits active, Play pressed, and
 the physical emergency stop accessible, run:
@@ -157,8 +280,8 @@ uv run --locked --group tm7s-rollout examples/tm7s/rollout.py \
   --enable-actuation --hold-only
 ```
 
-Press Enter at the arming prompt, press `S`, verify that the TCP only holds its
-freshly measured pose, then press `X`. Confirm both the terminal's
+Press Enter at the arming prompt, press `S`, verify that the robot only holds its
+freshly measured pose (joints in joint mode), then press `X`. Confirm both the terminal's
 `STOPPOL: 00 OK` acknowledgement and that TMflow reports motion control
 stopped. Hold-only mode does not require the policy server. Repeat this test
 before the first policy rollout.
@@ -167,3 +290,26 @@ Only after prediction-only outputs and the hold-only stop test are reviewed,
 omit `--hold-only` to permit bounded policy commands. `X` is a software stop,
 not a safety-rated emergency stop: it cannot cover a frozen PC, broken network,
 or unavailable controller.
+
+## Rollout viewer
+
+A local web page for reviewing rollout episodes (localhost only; nothing is
+deployed or uploaded):
+
+```bash
+uv run examples/tm7s/rollout_viewer.py   # then open http://127.0.0.1:8770
+```
+
+It lists every episode from `rollout_logs/episodes.csv` (outcome, stop reason,
+settings) plus older runs split by generation ("no tag"), and shows for each:
+the start frames, mean joint speed against teleop, time moving, steps live,
+peak deltas/torques/force, and charts of joint positions (measured vs
+command), summed joint speed, policy deltas, joint torque and TCP force. Red
+shading marks time with no live policy step. **Delete all** removes every CSV
+in `rollout_logs/` (including `episodes.csv`) and every start frame in
+`rollout_captures/`, after typing `DELETE`; it warns if a rollout is running.
+**Delete episode** (on each episode) removes only that episode: its start
+frames, its `episodes.csv` row, and its rows in the run's CSV logs; a run
+left with no episodes loses its log files too. It refuses while that run is
+still being recorded.
+`--log-dir`, `--capture-dir` and `--port` override the defaults.

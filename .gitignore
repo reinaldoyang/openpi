@@ -4,6 +4,7 @@ checkpoints/
 data/
 eval_results/
 rollout_captures/
+rollout_logs/
 wandb/
 
 # Byte-compiled / optimized / DLL files
