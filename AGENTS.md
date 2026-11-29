@@ -74,8 +74,15 @@ because serving their checkpoints needs the config by name.
     step 18,000. If fewer GPUs are free, keep 10 per GPU and scale the steps
     to the same number of passes.
   - Norm stats: `assets/pi05_tm7s_joint_delta_1128_lora/local/tm7s_joint_delta_1128/norm_stats.json`.
-  - Experiment `tm7s_joint_delta_1128_239ep` started 2026-11-29 at 01:37 on
-    3 GPUs (about 44 GB per GPU, about 1.5 s per step, about 7.5 hours):
+  - Seed 43 (set in the config). With the default seed 42, the loss turns NaN
+    at step 3 every time (reproduced in a 150-step check on 2026-11-29). The
+    first full run trained 18k steps on NaN and was deleted. The data, norm
+    stats and code were checked and are not the cause; seed 43 trains
+    normally. Always launch with `PYTHONUNBUFFERED=1` so loss lines reach the
+    log, and stop a run on the first `loss=nan`.
+  - Experiment `tm7s_joint_delta_1128_239ep` (seed 43) started 2026-11-29 at
+    10:46 on 3 GPUs (about 44 GB per GPU, about 1.5-1.7 s per step, about
+    8 hours):
     `checkpoints/pi05_tm7s_joint_delta_1128_lora/tm7s_joint_delta_1128_239ep/`.
 - Compute norm stats with
   `uv run scripts/compute_norm_stats.py --config-name <config>` (it runs fine on

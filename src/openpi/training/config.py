@@ -1177,8 +1177,11 @@ _CONFIGS = [
     # The 1127 recipe on the 239-episode, 8-task dataset (the 1127 episodes plus
     # 34 collected 2026-11-28; 82,961 frames). Global batch 30 on 3 GPUs for 18k
     # steps keeps about the same 6.5 passes; warmup scaled to 1/15 of the run.
+    # Seed 43: the default seed 42 reproducibly turns the loss NaN at step 3 on
+    # this dataset (2026-11-29); seed 43 trains normally.
     TrainConfig(
         name="pi05_tm7s_joint_delta_1128_lora",
+        seed=43,
         model=pi0_config.Pi0Config(
             pi05=True,
             action_dim=32,
